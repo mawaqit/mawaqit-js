@@ -75,7 +75,7 @@ describe('Gregorian days', () => {
   test.each([
     ['2026-10-03'],
     [{ year: 2026, month: 10, day: 3 }],
-    [new Date(2026, 9, 3).toISOString().slice(0, 10)],
+    [new Date(Date.UTC(2026, 9, 3)).toISOString().slice(0, 10)],
   ])('%j', (day) => {
     expect(kuwaiti(day)).toEqual(new HijriDate(1448, HijriMonth.RABI_AL_THANI, 21));
   });
