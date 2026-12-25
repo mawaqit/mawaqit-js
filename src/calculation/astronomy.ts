@@ -2,7 +2,7 @@
  * The position of the sun and the times of a day, ported from adhan-js 4.4.6
  * (https://github.com/batoulapps/adhan-js), after Jean Meeus' Astronomical Algorithms. Internal to
  * the package. The equations keep the order of operations of adhan-js, so the times are the same to
- * the second.
+ * the second, but where its correction of an hour angle fails: see correctedHourAngle().
  *
  * The MIT License (MIT)
  *
@@ -56,6 +56,9 @@ export interface DayTimes {
 
 // Where the sun rises and sets every day of the year.
 const POLAR_LATITUDE = 65;
+// How far from its angle the sun can be at a corrected time, in degrees. Almost every correction is
+// well within it, and keeps the time of adhan-js.
+const MAX_ALTITUDE_ERROR = 0.1;
 
 /**
  * Return the instants of a day, like `new PrayerTimes()` of adhan-js without its method
@@ -394,13 +397,27 @@ function correctedHourAngle(
     Math.cos(degreesToRadians(latitude)) * Math.cos(degreesToRadians(solar.declination));
   const H0 = radiansToDegrees(Math.acos(term1 / term2));
   const m = afterTransit ? m0 + H0 / 360 : m0 - H0 / 360;
-  const Theta = unwindAngle(solar.apparentSiderealTime + 360.985647 * m);
-  const a = unwindAngle(
-    interpolateAngles(solar.rightAscension, prevSolar.rightAscension, nextSolar.rightAscension, m),
-  );
-  const delta = interpolate(solar.declination, prevSolar.declination, nextSolar.declination, m);
-  const H = Theta - Lw - a;
-  const h = altitudeOfCelestialBody(latitude, delta, H);
+  /** The declination, the local hour angle and the altitude of the sun at a time of the day. */
+  const sunAt = (time: number): { delta: number; H: number; h: number } => {
+    const Theta = unwindAngle(solar.apparentSiderealTime + 360.985647 * time);
+    const a = unwindAngle(
+      interpolateAngles(
+        solar.rightAscension,
+        prevSolar.rightAscension,
+        nextSolar.rightAscension,
+        time,
+      ),
+    );
+    const delta = interpolate(
+      solar.declination,
+      prevSolar.declination,
+      nextSolar.declination,
+      time,
+    );
+    const H = Theta - Lw - a;
+    return { delta, H, h: altitudeOfCelestialBody(latitude, delta, H) };
+  };
+  const { delta, H, h } = sunAt(m);
   const term3 = h - h0;
   const term4 =
     360 *
@@ -408,6 +425,25 @@ function correctedHourAngle(
     Math.cos(degreesToRadians(latitude)) *
     Math.sin(degreesToRadians(H));
   const dm = term3 / term4;
+  if (Math.abs(sunAt(m + dm).h - h0) > MAX_ALTITUDE_ERROR) {
+    // Unlike adhan-js: where the sun barely reaches the angle, near midnight or noon, term4 is almost
+    // zero and the correction can be hours off. Search the half day instead.
+    let above = m0;
+    let below = afterTransit ? m0 + 0.5 : m0 - 0.5;
+    if (sunAt(below).h > h0) {
+      return Number.NaN;
+    }
+    // Half a day, halved 30 times: far less than a second.
+    for (let i = 0; i < 30; i++) {
+      const middle = (above + below) / 2;
+      if (sunAt(middle).h > h0) {
+        above = middle;
+      } else {
+        below = middle;
+      }
+    }
+    return below * 24;
+  }
   return (m + dm) * 24;
 }
 

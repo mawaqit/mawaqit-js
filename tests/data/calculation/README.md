@@ -29,9 +29,12 @@ One JSON file per place and settings, named like `paris-angle_15.json`:
 - `settings` and `options`: those of `calculatePrayerTimes()`, set the same in the app.
 - `days`: Fajr, Shuruq, Dhuhr, Asr, Maghrib and Isha, as the app shows them.
 - `differences`: the times where this library gives another minute than the app, by day and
-  prayer. 8 of the 32,850 times, all of them a Fajr one minute earlier, on a day where the
-  high-latitude rule sets Fajr less than a second from the half-minute: the app rounds there to
-  the next minute, this library keeps the time of adhan-js.
+  prayer. 27 of the 32,850 times:
+  - 8 are a Fajr one minute earlier, on a day where the high-latitude rule sets Fajr less than a
+    second from the half-minute: the app rounds there to the next minute, this library keeps the
+    time of adhan-js.
+  - 19 are an Asr in Tromsø, in the days around the polar night when the sun barely rises. The app
+    has it up to 7 hours off, like 19:13 on 19 January, long after Maghrib.
 
 The files cover Paris (`angle_15`, `muslims_of_france`), Lille and Oslo (every high-latitude
 rule), London (`north_america`), Tromsø (the midnight sun), Montreal (the Hanafi Asr), Jakarta
