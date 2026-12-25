@@ -28,6 +28,7 @@ const MWL: CalculationSettings = {
   madhab: 'shafi',
   highLatitudeRule: 'twilight_angle',
 };
+const DAY = 86_400_000;
 const ADJUSTED = ['fajr', 'shuruq', 'dhuhr', 'asr', 'maghrib', 'isha'] as const;
 const RULES = ['middle_of_the_night', 'seventh_of_the_night', 'twilight_angle'] as const;
 const ADHAN_RULES = {
@@ -104,6 +105,49 @@ function adhan(
   return [times.fajr, times.sunrise, times.dhuhr, times.asr, times.maghrib, times.isha];
 }
 
+/**
+ * The times of the random days below where adhan-js is wrong: the sun barely reaches the angle, and
+ * its only correction leaves the sun more than 0.1° off. By latitude and date, with our time.
+ */
+const ADHAN_JS_IS_OFF: Record<string, Partial<Record<(typeof ADJUSTED)[number], string>>> = {
+  '-53.5981, 2061-11-07': { fajr: '23:56' },
+  '62.0223, 2027-08-16': { isha: '23:16' },
+  '-64.8368, 2095-02-23': { isha: '23:01' },
+  '-55.2153, 2004-02-04': { isha: '23:48' },
+  '63.8447, 2049-08-24': { isha: '23:36' },
+  '-61.9119, 2018-02-20': { isha: '23:15' },
+  '-64.0784, 2038-02-28': { isha: '23:27' },
+  '60.5868, 2074-08-25': { isha: '23:21' },
+  '-58.5508, 2022-02-10': { isha: '23:28' },
+  '64.0289, 2045-04-28': { isha: '00:17' },
+  '-56.3724, 2013-02-08': { isha: '23:40' },
+  '64.1965, 2028-09-04': { isha: '22:39' },
+  '-60.8161, 2074-11-02': { isha: '23:38' },
+  '-52.5688, 2091-01-23': { isha: '21:23' },
+  '-59.0687, 2052-02-07': { isha: '23:02' },
+};
+
+/**
+ * The altitude of the sun, in degrees, by the low-precision formulas of the Astronomical Almanac,
+ * good to 0.01°: another calculation than the one of the library.
+ */
+function sunAltitude(latitude: number, longitude: number, at: Date): number {
+  const radians = (degrees: number): number => (degrees * Math.PI) / 180;
+  const days = (at.getTime() - Date.UTC(2000, 0, 1, 12)) / 86_400_000;
+  const anomaly = radians(357.528 + 0.9856003 * days);
+  const ecliptic = radians(
+    280.46 + 0.9856474 * days + 1.915 * Math.sin(anomaly) + 0.02 * Math.sin(2 * anomaly),
+  );
+  const obliquity = radians(23.439 - 0.0000004 * days);
+  const ascension = Math.atan2(Math.cos(obliquity) * Math.sin(ecliptic), Math.cos(ecliptic));
+  const declination = Math.asin(Math.sin(obliquity) * Math.sin(ecliptic));
+  const sidereal = radians((18.697374558 + 24.06570982441908 * days) * 15 + longitude);
+  const sine =
+    Math.sin(radians(latitude)) * Math.sin(declination) +
+    Math.cos(radians(latitude)) * Math.cos(declination) * Math.cos(sidereal - ascension);
+  return (Math.asin(sine) * 180) / Math.PI;
+}
+
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
 /** The `HH:MM` time of an instant in a time zone. */
@@ -173,6 +217,10 @@ describe('the same times as adhan-js, with Dhuhr a minute after the transit', ()
         const hhmm = expected.map((at) =>
           new Date(at.getTime() + offset * 3_600_000).toISOString().slice(11, 16),
         );
+        const corrected = ADHAN_JS_IS_OFF[`${latitude}, ${date}`] ?? {};
+        for (const [name, time] of Object.entries(corrected)) {
+          hhmm[ADJUSTED.indexOf(name as (typeof ADJUSTED)[number])] = time;
+        }
         if (actual.join() !== hhmm.join()) {
           mismatches.push({ latitude, longitude, settings, options, date, actual, hhmm });
         }
@@ -322,6 +370,81 @@ describe('calculatePrayerTimes', () => {
       const minutes = (time = ''): number => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
       return (minutes(to) - minutes(from) + 1440) % 1440;
     }
+  });
+
+  describe('the days the sun barely reaches the angle', () => {
+    const place = (latitude: number, longitude: number, timeZone: string): CalculationPosition => ({
+      latitude,
+      longitude,
+      timeZone,
+    });
+
+    // adhan-js says 17:14, 22:17, 22:38 and 08:15.
+    test.each([
+      ['Birmingham', place(52.45, -1.85, 'Europe/London'), '2027-07-21', '23:31'],
+      ['Glasgow', place(55.85, -4.25, 'Europe/London'), '2028-08-04', '23:36'],
+      ['Berlin', place(52.55, 13.45, 'Europe/Berlin'), '2029-07-21', '23:30'],
+      ['Alberta', place(55.45, -113.45, 'America/Edmonton'), '2026-08-03', '23:54'],
+    ])('Isha is at night in %s', (_, position, date, isha) => {
+      const times = calculatePrayerTimes(position, MWL, { year: Number(date.slice(0, 4)) });
+
+      expect(row(times, date)?.[5]).toBe(isha);
+    });
+
+    test('Fajr is not an hour late in Alberta', () => {
+      const position = place(54.45, -113.45, 'America/Edmonton');
+      const settings: CalculationSettings = { ...MWL, method: 'north_america' };
+      const times = calculatePrayerTimes(position, settings, { year: 2027 });
+
+      // 03:32 the day before; adhan-js says 04:31.
+      expect(row(times, '2027-07-21')?.[0]).toBe('03:33');
+    });
+
+    test('Asr is between Dhuhr and Maghrib in Tromsø, when the sun barely rises', () => {
+      const times = calculatePrayerTimes(TROMSO, MWL, { year: 2027 });
+
+      // adhan-js says 19:13, six hours after sunset.
+      expect(row(times, '2027-01-19')?.slice(2, 5)).toEqual(['11:56', '12:18', '13:05']);
+    });
+
+    // On every day of a year, the sun is at the angle at Fajr and Isha, or the rule comes first.
+    test.each([
+      ['middle_of_the_night', 1 / 2, 1 / 2],
+      ['seventh_of_the_night', 1 / 7, 1 / 7],
+      ['twilight_angle', 18 / 60, 17 / 60],
+    ] as const)('the sun is at its angle, or %s bounds the time', (rule, fajrPart, ishaPart) => {
+      const settings: CalculationSettings = { ...MWL, highLatitudeRule: rule };
+      const wrong: unknown[] = [];
+      for (const latitude of [-60, -55, -50, 45, 48, 50, 52.45, 55, 58, 61, 64]) {
+        for (const longitude of [-113.45, 0, 120]) {
+          const position = { latitude, longitude, timeZone: 'UTC' };
+          const times = calculatePrayerTimes(position, settings, { year: 2027 });
+          for (const [date, day] of days(times, 2027)) {
+            const noon = Date.parse(`${date}T12:00:00Z`) - (longitude / 360) * DAY;
+            // The instant of a time, the closest to 6 hours before or after noon.
+            const at = (time: string | undefined, hours: number): number => {
+              const instant = Date.parse(`${date}T${time}:00Z`);
+              const expected = noon + hours * 3_600_000;
+              return instant + Math.round((expected - instant) / DAY) * DAY;
+            };
+            const sunrise = at(day[1], -6);
+            const sunset = at(day[4], 6);
+            const night = DAY - (sunset - sunrise);
+            for (const [instant, angle, bound] of [
+              [at(day[0], -6), 18, sunrise - fajrPart * night],
+              [at(day[5], 6), 17, sunset + ishaPart * night],
+            ] as const) {
+              const above = sunAltitude(latitude, longitude, new Date(instant)) + angle;
+              const isBound = Math.abs(instant - bound) < 5 * 60_000;
+              if (above < -0.5 || (above > 0.5 && !isBound)) {
+                wrong.push({ latitude, longitude, date, day, angle, above });
+              }
+            }
+          }
+        }
+      }
+      expect(wrong.slice(0, 3)).toEqual([]);
+    });
   });
 
   describe('polar regions', () => {
